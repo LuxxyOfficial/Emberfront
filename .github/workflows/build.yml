@@ -1,0 +1,58 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test the game rules
+        run: cargo test --release --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Measure RAM and CPU in a crowded battle
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath target\release\emberfront.exe -ArgumentList '--bench','60','bench.txt' -PassThru
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); throw 'The benchmark did not finish.' }
+          Get-Content bench.txt
+          "### Benchmark`n``````" >> $env:GITHUB_STEP_SUMMARY
+          Get-Content bench.txt >> $env:GITHUB_STEP_SUMMARY
+          "``````" >> $env:GITHUB_STEP_SUMMARY
+          if ($p.ExitCode -ne 0) { throw "Benchmark failed: over 50 MB, or the game did not pause when minimised." }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: emberfront-windows
+          path: |
+            target/release/emberfront.exe
+            bench.txt
+
+      - name: Publish the release
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $tag = "v$version"
+          $notes = "Download emberfront.exe and run it.`n`n" + (Get-Content bench.txt -Raw)
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag target/release/emberfront.exe bench.txt --clobber
+          } else {
+            gh release create $tag target/release/emberfront.exe bench.txt --title "Emberfront $tag" --notes $notes --target $env:GITHUB_SHA
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Publishing failed.' }
