@@ -100,6 +100,11 @@ impl Synth {
                 self.voice(Square, 392.0, 1.0, 0.14, 0.08, false);
                 self.voice(Triangle, 587.0, 1.0, 0.2, 0.16, false);
             }
+            Event::Evolved(_) => {
+                for (i, n) in [12i8, 19, 24].into_iter().enumerate() {
+                    self.voice(Triangle, hz(n), 1.0, 0.25, 0.3 + i as f32 * 0.2, false);
+                }
+            }
             Event::Sold => self.voice(Triangle, 660.0, 0.5, 0.25, 0.2, false),
             Event::GameOver(winner) => {
                 let notes: [f32; 3] = match winner {

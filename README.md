@@ -13,10 +13,12 @@ It isn't code-signed, so Windows may warn you the first time
 
 | Action | Mouse | Key |
 | --- | --- | --- |
-| Train Clubber, Slinger, Mossback | unit buttons | `1` `2` `3` |
-| Pick a turret slot | `T1`-`T3`, or your camp | `4` `5` `6` |
+| Train a unit | unit buttons | `1`-`4` |
+| Pick a turret slot | `T1`-`T4`, or your base | `5`-`8` |
 | Upgrade, sell the picked turret | buttons | `U` `S` |
-| Stampede (special) | button | `Space` |
+| Evolve to the next age | `EVOLVE` | `E` |
+| Special attack | button | `Space` |
+| Scroll the battlefield | screen edge, or the minimap | arrow keys |
 | Pause | `PAUSE` | `P` / `Esc` |
 | Mute music, sound | `MUSIC` / `SOUND` | `M` / `N` |
 
@@ -24,15 +26,26 @@ The game also freezes when minimised.
 
 ## How it plays
 
-- Kills pay gold and XP. A little gold also trickles in.
-- The Mossback does double damage to bases.
-- Stampede tramples every enemy on the field and dents their camp.
-- Turret slots: one free, two to unlock. Selling returns half.
+The rules follow the classic it is inspired by, with our own names, art and music.
+
+- **Gold comes from kills:** 1.3 times the killed unit's price. There is no income.
+- **XP** comes from kills, and a little from your own losses. Evolve at 4,000,
+  14,000, 45,000 and 200,000.
+- **Five ages**, each with its own units, three turrets, a special and a base.
+  Damage to your base stays when you evolve, but the maximum grows.
+- **Turret slots:** one free, then 1,000, 3,000 and 7,500. Selling returns half.
+- **Specials** recharge in two minutes and never hurt bases.
+
+Differences from the classic: turrets can be upgraded, there is an Easy level,
+and Rally (Powder Age) heals instantly. The computer gets a steady supply of
+gold and XP, so it keeps attacking. Its health and damage are x0.7, x1, x1.3
+and x2 from Easy to Brutal. If you have no army, no turret and can't afford a
+unit, you're given the price of the cheapest after ten seconds.
 
 ## Roadmap
 
-1. **Done:** the Flint Age, three difficulties, turrets, special, sound and music.
-2. Five or more ages, each with its own units, turrets, special and base.
+1. **Done:** first playable battle.
+2. **Done:** five ages with the classic economy.
 3. Autosave, export/import to a text file, permanent unlocks, achievements.
 4. Endless mode and polish.
 

@@ -5,22 +5,26 @@ pub const H: i32 = 270;
 
 pub struct Canvas {
     pub px: Vec<u32>,
+    /// Added to every x coordinate: the camera.
+    pub ox: i32,
 }
 
 impl Default for Canvas {
     fn default() -> Self {
-        Canvas { px: vec![0; (W * H) as usize] }
+        Canvas { px: vec![0; (W * H) as usize], ox: 0 }
     }
 }
 
 impl Canvas {
     pub fn put(&mut self, x: i32, y: i32, c: u32) {
+        let x = x + self.ox;
         if x >= 0 && y >= 0 && x < W && y < H {
             self.px[(y * W + x) as usize] = c;
         }
     }
 
     pub fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32) {
+        let x = x + self.ox;
         let (x0, x1) = (x.clamp(0, W), (x + w).clamp(0, W));
         for row in y.clamp(0, H)..(y + h).clamp(0, H) {
             let start = (row * W) as usize;
@@ -39,6 +43,13 @@ impl Canvas {
     pub fn dim(&mut self) {
         for p in &mut self.px {
             *p = (*p >> 1) & 0x007f_7f7f;
+        }
+    }
+
+    pub fn line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, c: u32) {
+        let steps = (x1 - x0).abs().max((y1 - y0).abs()).max(1);
+        for i in 0..=steps {
+            self.put(x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps, c);
         }
     }
 

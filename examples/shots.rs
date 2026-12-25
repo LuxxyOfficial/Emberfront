@@ -1,10 +1,11 @@
 //! Renders sample screens to PPM files and the theme to a WAV, for checking by eye and ear.
 //! `cargo run --release --example shots -- <output dir>`
 
-use emberfront::ai::{Ai, Difficulty};
+use emberfront::ai::Difficulty;
+use emberfront::data::{units_of, AGES};
 use emberfront::app::{App, Screen};
 use emberfront::audio::{Synth, RATE};
-use emberfront::game::{Action, Side, TurretKind, UnitKind};
+use emberfront::game::{Action, Side};
 use emberfront::gfx::{Canvas, H, W};
 use std::io::Write;
 
@@ -12,7 +13,7 @@ fn save(app: &App, dir: &str, name: &str) -> std::io::Result<()> {
     let mut c = Canvas::default();
     app.draw(&mut c);
     let mut f = std::fs::File::create(format!("{dir}/{name}.ppm"))?;
-    write!(f, "P6 {W} {H} 255\n")?;
+    writeln!(f, "P6 {W} {H} 255")?;
     let rgb: Vec<u8> = c.px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
     f.write_all(&rgb)
 }
@@ -22,29 +23,36 @@ fn main() -> std::io::Result<()> {
     let mut app = App::default();
     save(&app, &dir, "title")?;
 
-    app.start(Difficulty::Normal);
-    let mut me = Ai::new(Side::Player, Difficulty::Hard, 5);
-    app.game.players[0].gold = 900.0;
-    app.game.apply(Side::Player, Action::Build(0, TurretKind::Pebbler));
-    app.game.apply(Side::Player, Action::Train(UnitKind::Mossback));
     let mut sounds = Vec::new();
-    for i in 0..30 * 45 {
-        me.update(&mut app.game, emberfront::game::TICK);
-        if i % 90 == 0 {
-            app.game.apply(Side::Player, Action::Train(UnitKind::Slinger));
+    for age in 0..AGES {
+        app.start(Difficulty::Normal);
+        app.game.players[0].age = age;
+        app.game.players[1].age = age;
+        app.game.players[0].gold = 500_000;
+        app.game.players[0].unlocked_slots = 3;
+        for slot in 0..3 {
+            app.game.apply(Side::Player, Action::Build(slot, slot));
         }
-        app.update(&mut sounds);
+        for (i, k) in units_of(age).enumerate() {
+            app.game.spawn(Side::Player, k);
+            app.game.units.last_mut().unwrap().x = 90.0 + 40.0 * i as f32;
+            app.game.spawn(Side::Enemy, k);
+            app.game.units.last_mut().unwrap().x = 420.0 - 40.0 * i as f32;
+        }
+        for _ in 0..45 {
+            app.update(&mut sounds);
+        }
+        app.selected = Some(3);
+        app.mouse = (100, 20);
+        save(&app, &dir, &format!("age{age}"))?;
+        app.selected = None;
+        app.game.players[0].special_cooldown = 0.0;
+        app.game.apply(Side::Player, Action::Special);
+        for _ in 0..30 {
+            app.update(&mut sounds);
+        }
+        save(&app, &dir, &format!("special{age}"))?;
     }
-    app.selected = Some(1);
-    app.mouse = (120, 20);
-    save(&app, &dir, "battle")?;
-    app.selected = None;
-    app.game.players[0].special_cooldown = 0.0;
-    app.game.apply(Side::Player, Action::Special);
-    for _ in 0..20 {
-        app.update(&mut sounds);
-    }
-    save(&app, &dir, "stampede")?;
     app.screen = Screen::Over;
     app.game.winner = Some(Side::Player);
     save(&app, &dir, "victory")?;

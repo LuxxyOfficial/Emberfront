@@ -3,7 +3,8 @@
 use emberfront::ai::Difficulty;
 use emberfront::app::{App, Key, Screen};
 use emberfront::audio::{Synth, RATE};
-use emberfront::game::{Action, Event, Side, TurretKind, UnitKind, SLOTS, TICK, UNIT_CAP};
+use emberfront::data::{units_of, AGES};
+use emberfront::game::{Action, Event, Side, SLOTS, TICK, UNIT_CAP};
 use emberfront::gfx::{Canvas, H, W};
 
 use std::cell::RefCell;
@@ -26,6 +27,7 @@ enum Input {
     Click(i32, i32),
     Move(i32, i32),
     Key(Key),
+    Pan(i8),
 }
 
 /// State shared with the window procedure (same thread).
@@ -112,11 +114,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             push(Input::Move(x, y));
             0
         }
+        WM_KEYDOWN if matches!(wp as u16, VK_LEFT | VK_RIGHT) => {
+            push(Input::Pan(if wp as u16 == VK_LEFT { -1 } else { 1 }));
+            0
+        }
+        WM_KEYUP if matches!(wp as u16, VK_LEFT | VK_RIGHT) => {
+            push(Input::Pan(0));
+            0
+        }
+        // Releases are missed once focus goes, so stop scrolling.
+        WM_KILLFOCUS => {
+            push(Input::Pan(0));
+            0
+        }
         WM_KEYDOWN => {
             // Ignore auto-repeat.
             if lp & (1 << 30) == 0 {
                 let key = match wp as u16 {
-                    c @ 0x31..=0x36 => Some(Key::Digit((c - 0x30) as u8)),
+                    c @ 0x31..=0x38 => Some(Key::Digit((c - 0x30) as u8)),
                     c if c == VK_SPACE => Some(Key::Space),
                     c if c == VK_ESCAPE => Some(Key::Escape),
                     0x50 => Some(Key::Pause),
@@ -124,6 +139,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     0x4e => Some(Key::Sound),
                     0x55 => Some(Key::Upgrade),
                     0x53 => Some(Key::Sell),
+                    0x45 => Some(Key::Evolve),
                     _ => None,
                 };
                 if let Some(k) = key {
@@ -240,31 +256,37 @@ impl Bench {
         })
     }
 
-    /// Keep both armies rich, defended and far from losing.
+    /// Keep both armies full, defended and far from losing, cycling the ages.
     fn stoke(&mut self, app: &mut App) {
         if app.screen != Screen::Playing {
             app.start(Difficulty::Hard);
         }
-        for (i, side) in [Side::Player, Side::Enemy].into_iter().enumerate() {
-            let p = &mut app.game.players[i];
-            p.gold = 5000.0;
-            p.base_hp = emberfront::game::BASE_HP;
+        let age = (self.started.elapsed().as_secs_f32() / self.seconds * AGES as f32) as usize;
+        let age = age.min(AGES - 1);
+        for side in [Side::Player, Side::Enemy] {
+            let p = &mut app.game.players[side.index()];
+            if p.age != age {
+                p.age = age;
+                p.turrets = [None; SLOTS];
+            }
+            p.gold = 1_000_000;
+            p.base_hp = p.base_max();
             p.unlocked_slots = SLOTS;
             for slot in 0..SLOTS {
-                app.game.apply(side, Action::Build(slot, TurretKind::ALL[slot % 2]));
+                app.game.apply(side, Action::Build(slot, slot % 3));
             }
-        }
-        // Top both armies up to the cap, scattered along the field.
-        for side in [Side::Player, Side::Enemy] {
             while app.game.count(side) < UNIT_CAP {
                 self.spawned += 1;
-                app.game.spawn(side, UnitKind::ALL[self.spawned % 3]);
+                let kinds = units_of(age);
+                app.game.spawn(side, kinds.start + self.spawned % kinds.len());
                 if let Some(u) = app.game.units.last_mut() {
-                    u.x += side.dir() * (self.spawned * 37 % 170) as f32;
+                    u.x += side.dir() * (self.spawned * 37 % 340) as f32;
                 }
             }
             app.game.apply(side, Action::Special);
         }
+        // Look around the field while we're at it.
+        app.cam = (self.started.elapsed().as_secs_f32() * 60.0) % 320.0;
         self.peak_units = self.peak_units.max(app.game.units.len());
     }
 }
@@ -383,6 +405,7 @@ unsafe fn run_inner() -> i32 {
                 Input::Click(x, y) => app.click(x, y),
                 Input::Move(x, y) => app.mouse = (x, y),
                 Input::Key(k) => app.key(k),
+                Input::Pan(p) => app.pan = p,
             }
         }
 
