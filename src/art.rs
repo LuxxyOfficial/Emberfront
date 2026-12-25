@@ -278,21 +278,24 @@ pub fn unit(c: &mut Canvas, u: &Unit, time: f32) {
 
 /// Small picture for a training button, its feet near `floor`.
 pub fn portrait(c: &mut Canvas, kind: usize, x: i32, floor: i32) {
-    let saved = c.px.clone();
-    // Figures stand on the ground line, so draw there and move the picture up.
-    figure(c, kind, Side::Player, x, 0, false);
-    let lift = GROUND - floor;
-    let w = crate::gfx::W;
-    for py in GROUND - 32..GROUND {
-        for px in (x - 18 + c.ox).max(0)..(x + 18 + c.ox).min(w) {
-            let from = (py * w + px) as usize;
-            if c.px[from] != saved[from] {
-                let colour = c.px[from];
-                c.px[from] = saved[from];
-                c.put(px - c.ox, py - lift, colour);
+    // Draw the figure on its own sheet and copy it over, so that nothing on the
+    // battlefield can show through or bite into it.
+    thread_local!(static SHEET: std::cell::RefCell<Canvas> = Default::default());
+    // Not a colour the art ever uses: real colours leave the top byte empty.
+    const CLEAR: u32 = 0xff00_0000;
+    const MID: i32 = 40;
+    SHEET.with_borrow_mut(|sheet| {
+        sheet.rect(MID - 24, GROUND - 40, 48, 44, CLEAR);
+        figure(sheet, kind, Side::Player, MID, 0, false);
+        for py in GROUND - 40..GROUND + 4 {
+            for px in MID - 24..MID + 24 {
+                let colour = sheet.px[(py * crate::gfx::W + px) as usize];
+                if colour != CLEAR {
+                    c.put(x + px - MID, py - (GROUND - floor), colour);
+                }
             }
         }
-    }
+    });
 }
 
 fn mix(a: u32, b: u32, t: f32) -> u32 {
@@ -577,6 +580,29 @@ pub fn effects(c: &mut Canvas, g: &Game) {
                 c.rect(x - 1, 46, 2, GROUND - 46, PAPER);
                 c.disc(x, GROUND - 3, 10, GLOW);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Troops walking underneath the training buttons used to eat holes in the
+    /// icons drawn on them.
+    #[test]
+    fn button_icons_ignore_what_is_behind_them() {
+        for kind in 0..UNITS.len() {
+            let (x, floor) = (100, 40);
+            let mut clear = Canvas::default();
+            let mut busy = Canvas::default();
+            // The very same figure, standing on the field below the button.
+            figure(&mut busy, kind, Side::Player, x, 0, false);
+            portrait(&mut clear, kind, x, floor);
+            portrait(&mut busy, kind, x, floor);
+            let area = (floor - 32) as usize * crate::gfx::W as usize..floor as usize * crate::gfx::W as usize;
+            assert_eq!(clear.px[area.clone()], busy.px[area.clone()], "{}", UNITS[kind].name);
+            assert!(clear.px[area].iter().any(|&p| p != 0), "{} drew nothing", UNITS[kind].name);
         }
     }
 }

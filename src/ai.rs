@@ -1,7 +1,10 @@
-//! Computer opponents. They play by the same rules and economy as you.
+//! The computer opponent. Like the original's, it does not earn or spend gold:
+//! it sends troops at random moments, moves up an age on a fixed clock and
+//! builds turrets to a timetable. That gives you something to get ahead of:
+//! every unit it sends is money and XP if you handle it well.
 
 use crate::data::*;
-use crate::game::{Action, Game, Side, QUEUE_MAX};
+use crate::game::{Game, Side};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Difficulty {
@@ -9,6 +12,23 @@ pub enum Difficulty {
     Normal,
     Hard,
     Brutal,
+}
+
+/// How hard the script pushes. `NORMAL` follows the original's script, except
+/// that its ages last 240 seconds rather than 200. `HARD` and `BRUTAL` boost
+/// enemy health and damage by 1.2 and 1.4, gentler than the original's Harder
+/// (1.3) and Impossible (2). `EASY` is our own.
+struct Pace {
+    /// Enemy health and damage.
+    strength: f32,
+    /// Chance each second of deciding to send a unit, out of 100.
+    send: u32,
+    /// Most units it keeps in play.
+    army: usize,
+    /// Seconds spent in each age.
+    age_time: f32,
+    /// When its first turret appears.
+    first_turret: f32,
 }
 
 impl Difficulty {
@@ -23,60 +43,69 @@ impl Difficulty {
             Difficulty::Brutal => "BRUTAL",
         }
     }
-    /// Enemy health and damage. Hard and Brutal match the original's harder modes.
+    fn pace(self) -> Pace {
+        let normal = Pace { strength: 1.0, send: 30, army: 6, age_time: 240.0, first_turret: 25.0 };
+        match self {
+            Difficulty::Easy => {
+                Pace { strength: 0.8, send: 22, army: 4, age_time: 260.0, first_turret: 8.0 }
+            }
+            Difficulty::Normal => normal,
+            Difficulty::Hard => Pace { strength: 1.2, ..normal },
+            Difficulty::Brutal => Pace { strength: 1.4, ..normal },
+        }
+    }
     pub fn strength(self) -> f32 {
-        match self {
-            Difficulty::Easy => 0.7,
-            Difficulty::Normal => 1.0,
-            Difficulty::Hard => 1.3,
-            Difficulty::Brutal => 2.0,
-        }
-    }
-    /// Breathing room before the computer's first move.
-    fn first_move(self) -> f32 {
-        match self {
-            Difficulty::Easy => 15.0,
-            Difficulty::Normal => 10.0,
-            Difficulty::Hard => 10.0,
-            Difficulty::Brutal => 14.0,
-        }
-    }
-    fn think_every(self) -> f32 {
-        match self {
-            Difficulty::Easy => 2.5,
-            Difficulty::Normal => 1.2,
-            _ => 0.6,
-        }
+        self.pace().strength
     }
     pub fn new_game(self) -> Game {
         let mut game = Game::default();
-        let (supply, gold) = match self {
-            Difficulty::Easy => (0.05, 50),
-            Difficulty::Normal => (0.11, 100),
-            Difficulty::Hard => (0.11, 75),
-            Difficulty::Brutal => (0.10, 0),
-        };
-        let enemy = &mut game.players[1];
-        enemy.strength = self.strength();
-        enemy.supply = supply;
-        enemy.gold = gold;
+        game.players[1].strength = self.strength();
         game
     }
 }
+
+/// Seconds into an age at which each kind of unit starts to appear.
+const SECOND_UNIT: f32 = 37.5;
+const THIRD_UNIT: f32 = 125.0;
+
+/// One timetable entry: slots to clear, then a turret to put up.
+struct Build {
+    at: f32,
+    clear: &'static [usize],
+    slot: usize,
+    turret: usize,
+}
+
+const fn b(at: f32, clear: &'static [usize], slot: usize, turret: usize) -> Build {
+    Build { at, clear, slot, turret }
+}
+
+/// The original's turret timetable, per age.
+const TIMETABLE: [&[Build]; AGES] = [
+    &[b(25.0, &[], 0, 0), b(100.0, &[0], 0, 1), b(150.0, &[0], 0, 2)],
+    &[b(25.0, &[0], 0, 3), b(100.0, &[0], 0, 5), b(150.0, &[], 1, 4)],
+    &[b(25.0, &[0], 0, 6), b(100.0, &[1], 1, 6), b(150.0, &[1, 0], 2, 8)],
+    &[b(125.0, &[], 0, 9), b(175.0, &[2, 0], 1, 10)],
+    &[b(125.0, &[], 0, 12), b(300.0, &[1, 0, 2], 1, 13), b(500.0, &[1, 0, 2], 3, 14)],
+];
 
 #[derive(Clone, Debug)]
 pub struct Ai {
     pub difficulty: Difficulty,
     side: Side,
-    wait: f32,
     rng: u32,
-    /// Which unit of the age it is saving for.
-    plan: usize,
+    /// Seconds since it entered its current age.
+    clock: f32,
+    /// Time until the next once-a-second decision.
+    think: f32,
+    wants_unit: bool,
 }
 
 impl Ai {
     pub fn new(side: Side, difficulty: Difficulty, seed: u32) -> Self {
-        Ai { difficulty, side, wait: difficulty.first_move(), rng: seed | 1, plan: 0 }
+        // Mix the seed so that neighbouring ones don't play alike.
+        let rng = seed.wrapping_mul(0x9E37_79B9) | 1;
+        Ai { difficulty, side, rng, clock: 0.0, think: 1.0, wants_unit: false }
     }
 
     fn roll(&mut self, n: u32) -> u32 {
@@ -88,119 +117,48 @@ impl Ai {
     }
 
     pub fn update(&mut self, game: &mut Game, dt: f32) {
-        self.wait -= dt;
-        if self.wait > 0.0 {
+        let pace = self.difficulty.pace();
+        let me = self.side;
+        let before = self.clock;
+        self.clock += dt;
+
+        if self.clock >= pace.age_time && game.advance_age(me) {
+            self.clock = 0.0;
             return;
         }
-        self.wait = self.difficulty.think_every();
+        let age = game.player(me).age;
 
-        let me = self.side;
-        game.apply(me, Action::Evolve);
-        let foes = game.count(me.other());
-        let mine = game.count(me);
-        let p = game.player(me).clone();
-        let age = p.age;
-
-        if p.special_cooldown <= 0.0 && foes >= if self.difficulty == Difficulty::Easy { 6 } else { 3 } {
-            game.apply(me, Action::Special);
-        }
-
-        // Spare money goes on defence: the best turret that still leaves an army.
-        let reserve = UNITS[units_of(age).start].cost * 6;
-        let spare = game.player(me).gold.saturating_sub(reserve);
-        let best = (0..3).rev().find(|&n| TURRETS[age * 3 + n].cost <= spare);
-        if mine >= 2 {
-            if let Some(nth) = best {
-                let slots = &game.player(me).turrets[..p.unlocked_slots];
-                if let Some(s) = slots.iter().position(Option::is_none) {
-                    game.apply(me, Action::Build(s, nth));
-                } else if let Some(s) = slots.iter().position(|t| t.is_some_and(|t| t.kind / 3 < age)) {
-                    // Swap an outdated turret for a modern one.
-                    game.apply(me, Action::Sell(s));
-                    game.apply(me, Action::Build(s, nth));
-                } else if p.slot_cost().is_some_and(|c| c * 2 <= spare) && self.difficulty != Difficulty::Easy {
-                    game.apply(me, Action::UnlockSlot);
+        for (n, build) in TIMETABLE[age].iter().enumerate() {
+            let at = if age == 0 && n == 0 { pace.first_turret } else { build.at };
+            if before < at && self.clock >= at {
+                for &slot in build.clear {
+                    game.set_turret(me, slot, None);
                 }
+                game.set_turret(me, build.slot, Some(build.turret));
             }
         }
 
-        // Keep a few units coming, mixing in the heavy ones when it can afford them.
-        let cheap = UNITS[units_of(age).start].cost;
-        while game.player(me).queue.len() < QUEUE_MAX.min(2) {
-            let gold = game.player(me).gold;
-            let outnumbered = foes > mine + 1;
-            let choice = if outnumbered && gold < UNITS[units_of(age).start + self.plan].cost {
-                0
+        self.think -= dt;
+        if self.think <= 0.0 {
+            self.think += 1.0;
+            self.wants_unit = self.roll(100) < pace.send;
+        }
+        let queue = game.player(me).queue.len();
+        if self.wants_unit && queue == 0 && game.count(me) < pace.army {
+            let kinds = if self.clock < SECOND_UNIT {
+                1
+            } else if self.clock < THIRD_UNIT {
+                2
             } else {
-                self.plan
+                3
             };
-            if gold < cheap || !game.apply(me, Action::Train(choice)) {
-                break;
-            }
-            let options = units_of(age).len() as u32;
-            self.plan = match self.roll(10) {
-                0..=3 => 0,
-                4..=6 => 1,
-                7..=8 => 2,
-                _ => (options - 1) as usize,
-            };
-        }
-        // A war chest goes on the biggest thing there is, which breaks deadlocks.
-        let last = units_of(age).len() - 1;
-        let biggest = UNITS[units_of(age).start + last].cost;
-        while game.player(me).gold >= biggest.saturating_mul(2) && game.apply(me, Action::Train(last)) {}
-
-        // Don't keep wishing for something far out of reach.
-        if game.player(me).gold * 3 < UNITS[units_of(age).start + self.plan.min(units_of(age).len() - 1)].cost {
-            self.plan = 0;
+            let kind = units_of(age).start + self.roll(kinds) as usize;
+            game.reinforce(me, kind);
+            self.wants_unit = false;
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::game::TICK;
-
-    /// A stand-in for a reasonable person: the Normal brain, thinking quickly.
-    fn play(d: Difficulty, seed: u32, active: bool) -> (Option<Side>, f32, [usize; 2]) {
-        let mut g = d.new_game();
-        let mut foe = Ai::new(Side::Enemy, d, seed);
-        let mut me = Ai::new(Side::Player, Difficulty::Hard, seed.wrapping_mul(31) + 5);
-        me.wait = 1.0;
-        while g.winner.is_none() && g.time < 3600.0 {
-            if active {
-                me.update(&mut g, TICK);
-            }
-            foe.update(&mut g, TICK);
-            g.step(TICK);
-            g.events.clear();
-        }
-        (g.winner, g.time, [g.players[0].age, g.players[1].age])
-    }
-
-    #[test]
-    fn doing_nothing_loses_on_every_difficulty() {
-        for d in Difficulty::ALL {
-            assert_eq!(play(d, 7, false).0, Some(Side::Enemy), "{d:?}");
-        }
-    }
-
-    #[test]
-    fn easy_is_winnable() {
-        for seed in [1, 7, 99] {
-            assert_eq!(play(Difficulty::Easy, seed, true).0, Some(Side::Player), "seed {seed}");
-        }
-    }
-
-    #[test]
-    #[ignore = "prints a balance table"]
-    fn balance_report() {
-        for d in Difficulty::ALL {
-            for seed in [1, 7, 99, 1234, 5555, 31, 77, 808] {
-                let (w, t, ages) = play(d, seed, true);
-                println!("{d:?} seed {seed}: {w:?} after {:.1} min, ages {ages:?}", t / 60.0);
-            }
-        }
-    }
-}
+#[path = "balance.rs"]
+mod tests;

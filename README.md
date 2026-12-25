@@ -34,13 +34,29 @@ The rules follow the classic it is inspired by, with our own names, art and musi
 - **Five ages**, each with its own units, three turrets, a special and a base.
   Damage to your base stays when you evolve, but the maximum grows.
 - **Turret slots:** one free, then 1,000, 3,000 and 7,500. Selling returns half.
-- **Specials** recharge in two minutes and never hurt bases.
+- **Specials** are ready at the start, recharge in 50 seconds and never hurt bases.
+- **The computer does not use gold.** As in the classic, it sends troops at
+  random moments, moves up an age on a timer and builds turrets to a timetable.
+
+| Level | Enemy health and damage | Notes |
+| --- | --- | --- |
+| Easy | x0.8 | Fewer troops, slower ages, a turret after 8 seconds |
+| Normal | x1 | The classic's script, with 240 second ages instead of 200 |
+| Hard | x1.2 | Same script (the classic's "Harder" is x1.3) |
+| Brutal | x1.4 | Same script (the classic's "Impossible" is x2) |
 
 Differences from the classic: turrets can be upgraded, there is an Easy level,
-and Rally (Powder Age) heals instantly. The computer gets a steady supply of
-gold and XP, so it keeps attacking. Its health and damage are x0.7, x1, x1.3
-and x2 from Easy to Brutal. If you have no army, no turret and can't afford a
-unit, you're given the price of the cheapest after ten seconds.
+Hard and Brutal are gentler, specials sweep the whole field, and Rally (Powder
+Age) heals instantly. If you have no army, no turret and can't afford a unit,
+you're given the price of the cheapest after ten seconds.
+
+## Tips
+
+- Build a turret first. Every enemy it kills pays you.
+- Meet them near your own base, under its fire.
+- Put a fighter in front and shooters behind it.
+- Don't spend every coin. Save, then send a wave.
+- Replace old turrets after you evolve.
 
 ## Roadmap
 

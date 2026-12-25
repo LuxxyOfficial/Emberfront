@@ -9,12 +9,14 @@ pub const QUEUE_MAX: usize = 5;
 pub const UNIT_CAP: usize = 20;
 pub const SLOTS: usize = 4;
 pub const MAX_LEVEL: u8 = 3;
-pub const SPECIAL_COOLDOWN: f32 = 120.0;
-pub const SPECIAL_FIRST: f32 = 60.0;
+pub const SPECIAL_COOLDOWN: f32 = 50.0;
+/// The first special of a battle is ready at once, as in the original.
+pub const SPECIAL_FIRST: f32 = 0.0;
 pub const SPECIAL_SPEED: f32 = 260.0;
 /// How long a side with nothing at all waits before one free recruit's pay.
 pub const BANKRUPT_WAIT: f32 = 10.0;
 pub const TICK: f32 = 1.0 / 30.0;
+const MELEE_REACH: f32 = 4.5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -44,19 +46,19 @@ impl Side {
     }
 }
 
-/// Gold for killing a unit: 1.3 times its price, rounded down.
+/// Gold for killing a unit: 1.3 times its price.
 pub fn kill_gold(kind: usize) -> u32 {
-    UNITS[kind].cost * 13 / 10
+    (UNITS[kind].cost * 13 + 5) / 10
 }
 
 /// XP for the side that made the kill.
 pub fn kill_xp(kind: usize) -> u32 {
-    UNITS[kind].cost * 2
+    kill_gold(kind) * 2
 }
 
 /// XP for the side that lost the unit.
 pub fn loss_xp(kind: usize) -> u32 {
-    UNITS[kind].cost / 2
+    (kill_gold(kind) + 1) / 2
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -80,6 +82,13 @@ impl Turret {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stance {
+    Idle,
+    Melee,
+    Shoot,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Unit {
     pub id: u32,
@@ -90,8 +99,11 @@ pub struct Unit {
     pub x: f32,
     pub hp: f32,
     pub max_hp: f32,
-    pub cooldown: f32,
+    /// What it is doing with its weapon, and how far into that attack it is.
+    pub stance: Stance,
+    pub attack: f32,
     pub walking: bool,
+    swept_by: u32,
     /// Counts down after an attack, for animation.
     pub swing: f32,
 }
@@ -124,10 +136,6 @@ pub struct Player {
     /// Scales the health and damage of this side's units (difficulty).
     pub strength: f32,
     pub kills: u32,
-    /// Scripted reinforcement, for computer opponents only: each second this
-    /// side receives this many cheapest-units' worth of gold. Zero for you.
-    pub supply: f32,
-    supply_owed: f32,
     broke_for: f32,
 }
 
@@ -145,8 +153,6 @@ impl Player {
             special_cooldown: SPECIAL_FIRST,
             strength: 1.0,
             kills: 0,
-            supply: 0.0,
-            supply_owed: 0.0,
             broke_for: 0.0,
         }
     }
@@ -171,6 +177,8 @@ pub struct Sweep {
     pub side: Side,
     pub era: usize,
     pub x: f32,
+    /// Marks who it has already hit.
+    id: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -330,11 +338,7 @@ impl Game {
                 if !p.can_evolve() {
                     return false;
                 }
-                // The base grows; damage already taken stays taken.
-                p.base_hp += BASE_HP[p.age + 1] - BASE_HP[p.age];
-                p.age += 1;
-                self.events.push(Event::Evolved(side));
-                true
+                self.advance_age(side)
             }
             Action::Special => {
                 if self.players[i].special_cooldown > 0.0 {
@@ -346,10 +350,47 @@ impl Game {
                         u.hp = u.max_hp;
                     }
                 }
-                self.sweeps.push(Sweep { side, era: age, x: base_front(side) });
+                let id = self.next_id;
+                self.next_id += 1;
+                self.sweeps.push(Sweep { side, era: age, x: base_front(side), id });
                 self.events.push(Event::Special);
                 true
             }
+        }
+    }
+
+    /// Move to the next age without paying XP (the computer's script does).
+    pub fn advance_age(&mut self, side: Side) -> bool {
+        let p = &mut self.players[side.index()];
+        if p.age + 1 >= AGES {
+            return false;
+        }
+        // The base grows; damage already taken stays taken.
+        p.base_hp += BASE_HP[p.age + 1] - BASE_HP[p.age];
+        p.age += 1;
+        self.events.push(Event::Evolved(side));
+        true
+    }
+
+    /// Queue a unit for free (the computer's script).
+    pub fn reinforce(&mut self, side: Side, kind: usize) {
+        let p = &mut self.players[side.index()];
+        if p.queue.is_empty() {
+            p.train_left = UNITS[kind].train;
+        }
+        p.queue.push(kind);
+    }
+
+    /// Put a turret in an empty slot for free, or clear the slot.
+    pub fn set_turret(&mut self, side: Side, slot: usize, kind: Option<usize>) {
+        let p = &mut self.players[side.index()];
+        let Some(kind) = kind else {
+            p.turrets[slot] = None;
+            return;
+        };
+        p.unlocked_slots = p.unlocked_slots.max(slot + 1);
+        if p.turrets[slot].is_none() {
+            p.turrets[slot] = Some(Turret { kind, level: 1, invested: TURRETS[kind].cost, cooldown: 0.5 });
         }
     }
 
@@ -366,8 +407,10 @@ impl Game {
             x: base_front(side) - side.dir() * d.width() / 2.0,
             hp,
             max_hp: hp,
-            cooldown: 0.0,
+            stance: Stance::Idle,
+            attack: 0.0,
             walking: false,
+            swept_by: 0,
             swing: 0.0,
         });
         id
@@ -397,7 +440,7 @@ impl Game {
         }
     }
 
-    /// Your gold only comes from kills. The one exception stops a dead stalemate: a
+    /// Gold only comes from kills. The one exception stops a dead stalemate: a
     /// side with no army, no turret and not enough for its cheapest unit is
     /// given just that much after a wait.
     fn upkeep(&mut self, dt: f32) {
@@ -406,13 +449,6 @@ impl Game {
             let p = &mut self.players[side.index()];
             p.special_cooldown = (p.special_cooldown - dt).max(0.0);
             let cheapest = UNITS[units_of(p.age).start].cost;
-            p.supply_owed += p.supply * cheapest as f32 * dt;
-            let whole = p.supply_owed as u32;
-            if whole > 0 {
-                p.supply_owed -= whole as f32;
-                p.gold = p.gold.saturating_add(whole);
-                p.xp = p.xp.saturating_add(whole);
-            }
             let broke = army == 0
                 && p.queue.is_empty()
                 && p.turrets.iter().all(Option::is_none)
@@ -485,30 +521,48 @@ impl Game {
             let base_gap = (base_front(me.side.other()) - (me.x + dir * width / 2.0)) * dir;
             room = room.min(base_gap);
 
-            let reach = 4.0f32.max(if d.ranged > 0.0 { d.range } else { 0.0 });
-            let hit_unit = target.filter(|t| t.1 <= reach + 0.5);
-            let hit_base = hit_unit.is_none() && base_gap <= reach + 0.5;
-            let step = if hit_unit.is_some() || hit_base {
-                0.0
+            // Fight what is ahead: the nearest enemy, or else their wall.
+            let gap = target.map_or(base_gap, |t| t.1);
+            let stance = if gap <= MELEE_REACH {
+                Stance::Melee
+            } else if d.ranged > 0.0 && gap <= d.range {
+                Stance::Shoot
             } else {
-                (d.speed * dt).min(room.max(0.0))
+                Stance::Idle
             };
+            // Shooters keep advancing while they shoot, until something is in the way.
+            let step = (UNIT_SPEED * dt).min(room.max(0.0));
 
             let u = &mut self.units[i];
             u.x += dir * step;
             u.walking = step > 0.01;
-            u.cooldown = (u.cooldown - dt).max(0.0);
             u.swing = (u.swing - dt).max(0.0);
-            if u.cooldown > 0.0 || (hit_unit.is_none() && !hit_base) {
+            if u.stance != stance {
+                u.stance = stance;
+                u.attack = 0.0;
+            }
+            let (length, blows) = match stance {
+                Stance::Idle => continue,
+                Stance::Melee => d.swing,
+                Stance::Shoot => {
+                    let (len, at) = if u.walking { d.walk_shot } else { d.shot };
+                    (len, [at, 0.0])
+                }
+            };
+            let before_t = u.attack;
+            u.attack += dt;
+            let landed = blows.iter().filter(|&&at| at > 0.0 && before_t < at && u.attack >= at).count();
+            if u.attack >= length {
+                u.attack -= length;
+            }
+            if landed == 0 {
                 continue;
             }
-            u.cooldown = 1.0;
             u.swing = 0.2;
-            let gap = hit_unit.map_or(base_gap, |t| t.1);
-            let shooting = gap > 4.5;
+            let shooting = stance == Stance::Shoot;
             let power = if shooting { d.ranged } else { d.melee };
-            let damage = power * self.players[me.side.index()].strength;
-            let to_x = match hit_unit {
+            let damage = power * landed as f32 * self.players[me.side.index()].strength;
+            let to_x = match target {
                 Some((id, _, x)) => {
                     unit_hits.push((id, damage));
                     x
@@ -586,11 +640,11 @@ impl Game {
     fn sweep(&mut self, dt: f32) {
         for s in &mut self.sweeps {
             let new_x = s.x + s.side.dir() * SPECIAL_SPEED * dt;
-            let (lo, hi) = (s.x.min(new_x), s.x.max(new_x));
             let damage = SPECIALS[s.era].damage;
             for u in self.units.iter_mut().filter(|u| u.side != s.side) {
-                // Half-open, so nobody is hit twice.
-                if u.x >= lo && u.x < hi {
+                // Anyone the front has reached, once each, however they moved.
+                if u.swept_by != s.id && (u.x - new_x) * s.side.dir() < 0.0 {
+                    u.swept_by = s.id;
                     u.hp -= damage;
                 }
             }
@@ -640,24 +694,15 @@ mod tests {
     }
 
     #[test]
-    fn only_a_supplied_computer_earns_over_time() {
-        let mut g = Game::default();
-        g.players[1].supply = 0.2;
-        run(&mut g, 60.0);
-        assert_eq!(g.players[0].gold, START_GOLD);
-        assert!((START_GOLD + 178..=START_GOLD + 181).contains(&g.players[1].gold));
-    }
-
-    #[test]
     fn kills_pay_one_point_three_times_the_price() {
-        assert_eq!([kill_gold(0), kill_gold(1), kill_gold(2), kill_gold(4)], [19, 32, 130, 97]);
+        assert_eq!([kill_gold(0), kill_gold(1), kill_gold(2), kill_gold(4)], [20, 33, 130, 98]);
         let mut g = Game::default();
         g.spawn(E, 2);
         g.units[0].hp = 0.0;
         g.step(TICK);
         assert_eq!(g.players[0].gold, START_GOLD + 130);
-        assert_eq!(g.players[0].xp, 200);
-        assert_eq!(g.players[1].xp, 50, "the loser learns a little too");
+        assert_eq!(g.players[0].xp, 260);
+        assert_eq!(g.players[1].xp, 65, "the loser learns a little too");
     }
 
     #[test]
@@ -746,7 +791,7 @@ mod tests {
         g.units[0].x = 400.0;
         g.units[1].x = 375.0;
         g.units[2].x = 424.0;
-        g.step(TICK);
+        run(&mut g, 1.0);
         assert_eq!(g.units[2].max_hp - g.units[2].hp, 40.0 + 8.0);
     }
 
@@ -759,6 +804,21 @@ mod tests {
         run(&mut g, 60.0);
         let (a, b) = (g.units[0], g.units[1]);
         assert!(a.x - b.x >= (UNITS[a.kind].width() + UNITS[b.kind].width()) / 2.0 - 0.01);
+    }
+
+    #[test]
+    fn a_blow_takes_time_to_land_and_two_blow_attacks_hit_twice() {
+        let mut g = Game::default();
+        g.spawn(P, 3);
+        g.spawn(E, 2);
+        g.units[0].x = 400.0;
+        g.units[1].x = 421.0;
+        run(&mut g, 0.7);
+        assert_eq!(g.units[1].hp, 160.0, "still winding up");
+        run(&mut g, 0.3);
+        assert_eq!(g.units[1].hp, 160.0 - 35.0);
+        run(&mut g, 1.1);
+        assert_eq!(g.units[1].hp, 160.0 - 70.0);
     }
 
     #[test]
@@ -807,9 +867,7 @@ mod tests {
     #[test]
     fn special_hits_enemies_once_and_never_the_base() {
         let mut g = Game::default();
-        assert!(!g.apply(P, Action::Special), "not charged yet");
-        g.players[0].special_cooldown = 0.0;
-        g.spawn(E, 2);
+                g.spawn(E, 2);
         g.spawn(P, 0);
         g.units[0].x = 450.0;
         assert!(g.apply(P, Action::Special));
